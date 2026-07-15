@@ -122,7 +122,10 @@ export default function AuthPage() {
     setSubmitted(true);
     try {
       const getCookie = (name: string) =>
-        document.cookie.split('; ').find((r) => r.startsWith(name + '='))?.split('=')[1] ?? '';
+        document.cookie
+          .split('; ')
+          .find((r) => r.startsWith(name + '='))
+          ?.split('=')[1] ?? '';
 
       const res = await fetch('/api/auth/send-otp', {
         method: 'POST',
@@ -131,8 +134,8 @@ export default function AuthPage() {
           mobile,
           fbp: getCookie('_fbp'),
           fbc: getCookie('_fbc'),
-          campaignSlug:    localStorage.getItem('mr_campaign')           ?? '',
-          metaCampaignId:  localStorage.getItem('mr_meta_campaign_id')   ?? '',
+          campaignSlug: localStorage.getItem('mr_campaign') ?? '',
+          metaCampaignId: localStorage.getItem('mr_meta_campaign_id') ?? '',
           metaCampaignName: localStorage.getItem('mr_meta_campaign_name') ?? '',
         }),
       });
@@ -143,10 +146,14 @@ export default function AuthPage() {
         return;
       }
       if (data.isSubscribed) {
-        router.push(`/auth/otp?mobile=${mobile}`);
+        // Subscribed user - go directly to home
+        router.push('/');
       } else {
+        // Unsubscribed user - go to subscription page
         const campaign = localStorage.getItem('mr_campaign');
-        router.push(`/subscription${campaign ? `?c=${encodeURIComponent(campaign)}` : ''}`);
+        router.push(
+          `/subscription${campaign ? `?c=${encodeURIComponent(campaign)}` : ''}`,
+        );
       }
     } catch {
       alert('Network error. Please try again.');

@@ -2,16 +2,24 @@ import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { generateUserToken } from '@/lib/userAuth';
 
-function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
+const DEFAULT_SECS = 60 * 60 * 24 * 3; // 3 days
 
 export async function POST(req: NextRequest) {
   try {
-    const { mobile, campaignSlug = '', metaCampaignId = '', metaCampaignName = '', fbp: bodyFbp = '', fbc: bodyFbc = '' } = await req.json();
+    const {
+      mobile,
+      campaignSlug = '',
+      metaCampaignId = '',
+      metaCampaignName = '',
+      fbp: bodyFbp = '',
+      fbc: bodyFbc = '',
+    } = await req.json();
 
     if (!mobile || !/^[6-9]\d{9}$/.test(mobile)) {
-      return NextResponse.json({ success: false, message: 'Invalid mobile number' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, message: 'Invalid mobile number' },
+        { status: 400 },
+      );
     }
 
     // _fbp/_fbc come automatically in request cookies — use those, fallback to body values
@@ -33,8 +41,12 @@ export async function POST(req: NextRequest) {
           [
             mobile,
             campaignSlug,
-            metaCampaignId && !metaCampaignId.includes('{{') ? metaCampaignId : null,
-            metaCampaignName && !metaCampaignName.includes('{{') ? metaCampaignName : null,
+            metaCampaignId && !metaCampaignId.includes('{{')
+              ? metaCampaignId
+              : null,
+            metaCampaignName && !metaCampaignName.includes('{{')
+              ? metaCampaignName
+              : null,
             fbp || null,
             fbc || null,
           ],
@@ -54,20 +66,44 @@ export async function POST(req: NextRequest) {
     );
 
     if (subCheck.rows.length > 0) {
-      // Subscribed user — send OTP to verify identity
-      const otp = generateOTP();
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      // Subscribed user — directly generate token and log them in
+      const userRes = await pool.query(
+        `INSERT INTO users (mobile) VALUES ($1)
+         ON CONFLICT (mobile) DO UPDATE SET updated_at = NOW()
+         RETURNING id, mobile`,
+        [mobile],
+      );
+      const user = userRes.rows[0];
 
-      await pool.query(`UPDATE otps SET is_used = true WHERE mobile = $1 AND is_used = false`, [mobile]);
-      await pool.query(`INSERT INTO otps (mobile, otp, expires_at) VALUES ($1, $2, $3)`, [mobile, otp, expiresAt]);
+      const subRes = await pool.query(
+        `SELECT id, end_date,
+                GREATEST(EXTRACT(EPOCH FROM (end_date - NOW()))::int, 60) AS secs_left
+         FROM subscriptions
+         WHERE user_id = $1 AND status = 'active' AND end_date > NOW()
+         ORDER BY end_date DESC LIMIT 1`,
+        [user.id],
+      );
 
-      const smsUrl = `https://api.authkey.io/request?authkey=${process.env.OTP_AUTHKEY}&mobile=${mobile}&country_code=91&sid=${process.env.OTP_SID}&otp=${otp}`;
-      const smsRes = await fetch(smsUrl);
-      if (!smsRes.ok) {
-        return NextResponse.json({ success: false, message: 'Failed to send OTP' }, { status: 500 });
-      }
+      const secsLeft =
+        subRes.rows.length > 0 ? subRes.rows[0].secs_left : DEFAULT_SECS;
+      const token = generateUserToken(user.id, secsLeft);
 
-      return NextResponse.json({ success: true, isSubscribed: true });
+      const response = NextResponse.json({ success: true, isSubscribed: true });
+      response.cookies.set('mr_token', token, {
+        path: '/',
+        maxAge: secsLeft,
+        sameSite: 'lax',
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+      });
+      response.cookies.set('mr_has_sub', '1', {
+        path: '/',
+        maxAge: secsLeft,
+        sameSite: 'lax',
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+      });
+      return response;
     }
 
     // Unsubscribed user — upsert user, set auth token, send to subscription page
@@ -98,6 +134,9 @@ export async function POST(req: NextRequest) {
     return response;
   } catch (err) {
     console.error('send-otp error:', err);
-    return NextResponse.json({ success: false, message: 'Server error' }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: 'Server error' },
+      { status: 500 },
+    );
   }
 }
